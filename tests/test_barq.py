@@ -47,12 +47,19 @@ SAMPLE_LINES = [
 
 
 def find_cli() -> pathlib.Path:
-    for p in [
-        ROOT / "build" / "linux" / "barq",
-        ROOT / "linux" / "barq",
-        ROOT / "build_linux" / "barq",
-        ROOT / "windows" / "barq.exe",
-    ]:
+    candidates = (
+        [
+            ROOT / "windows" / "barq.exe",
+            ROOT / "build" / "windows" / "barq.exe",
+        ]
+        if sys.platform == "win32"
+        else [
+            ROOT / "build" / "linux" / "barq",
+            ROOT / "linux" / "barq",
+            ROOT / "build_linux" / "barq",
+        ]
+    )
+    for p in candidates:
         if p.exists():
             return p
     pytest.skip("Built barq CLI binary not found")
@@ -64,17 +71,18 @@ def strip_harakat(s: str) -> str:
 
 def test_model_container_integrity():
     data = MODEL_PATH.read_bytes()
-    assert len(data) == 7_047_936
+    assert len(data) == 5_513_928
     magic, method, flags, raw_size, crc = struct.unpack_from("<IHHII", data, 0)
-    assert magic == 0x48535A54  # "TZSH"
-    assert method == 1
-    assert raw_size == 14_385_160
-    raw = zlib.decompress(data[16:], -15)
-    assert len(raw) == raw_size
-    assert (zlib.crc32(raw) & 0xFFFFFFFF) == crc
-    inner_magic, inner_ver = struct.unpack_from("<IH", raw, 0)
-    assert inner_magic == 0x48534154  # "TASH"
-    assert inner_ver == 9
+    assert magic == 0x48535A54  # "TSZH"
+    assert method == 2
+    assert raw_size == 14_490_904
+    assert crc == 0x1F0F799B
+    pf = zlib.decompress(data[16:], -15)
+    pf_magic, pf_raw_size, _ = struct.unpack_from("<III", pf, 0)
+    assert pf_magic == 0x32465054  # "TPF2"
+    assert pf_raw_size == raw_size
+    with BarqEngine(str(MODEL_PATH)) as eng:
+        assert eng.vocab_size == 355_087
 
 
 def test_python_api_and_aliases():

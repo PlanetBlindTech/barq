@@ -62,8 +62,5 @@ if(BARQ_BUILD_CLI AND NOT ANDROID)
         cpp/src/cli.cpp
     )
     target_include_directories(barq_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include)
-    if(WIN32)
-        target_link_libraries(barq_cli PRIVATE shell32)
-    endif()
     set_target_properties(barq_cli PROPERTIES OUTPUT_NAME "barq")
 endif()

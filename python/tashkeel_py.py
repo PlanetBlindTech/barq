@@ -68,6 +68,17 @@ class TashkeelEngine:
             ]
             self._lib.tashkeel_diacritize_into.restype = ctypes.c_int
 
+        self._has_batch = hasattr(self._lib, "tashkeel_diacritize_batch")
+        if self._has_batch:
+            self._lib.tashkeel_diacritize_batch.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_size_t),
+            ]
+            self._lib.tashkeel_diacritize_batch.restype = ctypes.c_void_p
+
         self._lib.tashkeel_free_str.argtypes = [ctypes.c_void_p]
         self._lib.tashkeel_free_str.restype = None
 
@@ -158,6 +169,21 @@ class TashkeelEngine:
             self._lib.tashkeel_free_str(ptr)
 
     def diacritize_lines(self, lines: Sequence[str], threads: int = 1) -> List[str]:
+        if not lines:
+            return []
+        if self._has_batch and all("\n" not in l and "\r" not in l for l in lines):
+            joined = "\n".join(lines).encode("utf-8")
+            out_len = ctypes.c_size_t(0)
+            ptr = self._lib.tashkeel_diacritize_batch(
+                self._handle, joined, len(joined), int(threads), ctypes.byref(out_len)
+            )
+            if ptr:
+                try:
+                    res = ctypes.string_at(ptr, out_len.value).decode("utf-8").split("\n")
+                    if len(res) == len(lines):
+                        return res
+                finally:
+                    self._lib.tashkeel_free_str(ptr)
         if threads <= 1 or len(lines) < 8:
             return [self.diacritize(l) for l in lines]
         with ThreadPoolExecutor(max_workers=threads) as ex:

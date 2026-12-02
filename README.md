@@ -2,13 +2,12 @@
 
 BARQ is a fast Arabic diacritization (Tashkeel) library developed by [PlanetBlindTech](https://github.com/PlanetBlindTech) with assistance from [Riad Assoum](https://github.com/riadassoum) for screen readers and Arabic TTS pipelines.
 
-It combines a statistical and morphological decoder with a quantized neural model (`LightningBiIrab`) in a single 6.72 MB model file (`models/barq.tash`).
+It combines a statistical and morphological decoder with a quantized neural model (`LightningBiIrab`) in a single 5.26 MB model file (`models/barq.tash`).
 
 ## Highlights
 
-- **High speed:** Sustains 50K–55K words/s on a single thread and over 125K words/s multi-threaded, with ~70 ms model load time.
-- **Compact model:** Ships as a single model (`models/barq.tash`) covering 350,726 indexed words plus OOV and morphological analysis.
-- **Deterministic output:** Single-threaded and multi-threaded runs produce bit-identical UTF-8 output.
+- **High speed:** Sustains 56K–62K words/s on a single thread and over 155K words/s multi-threaded, with ~65–80 ms model load time.
+- **Compact model:** Ships as a single model (`models/barq.tash`) covering 355,087 indexed words plus OOV and morphological analysis.
 - **Cross-platform:** Prebuilt binaries and wrappers for Linux, Windows, Android, Python, and C/C++.
 
 ## Usage
@@ -136,8 +135,8 @@ pytest -v tests/test_barq.py
 
 Verified local test results:
 
-- **C API (`tests/test_c_api.c`):** Passed (`barq_*` and `tashkeel_*` symbols, `barq_diacritize_into` buffer bounds, weights, null guards, `vocab=350726`).
-- **Model & Python/CLI suite (`tests/test_barq.py`):** All 5 tests passed (`models/barq.tash` CRC-32 `0x543788ad` integrity, Python wrapper, mixed-text preservation, CLI `--text`/`stdin`/`--file`/`--bench`, and bit-exact SHA-256 determinism across 1, 2, 4, and 8 threads).
+- **C API (`tests/test_c_api.c`):** Passed (`barq_*` and `tashkeel_*` symbols, `barq_diacritize_into` buffer bounds, weights, null guards, `vocab=355087`).
+- **Model & Python/CLI suite (`tests/test_barq.py`):** All 5 tests passed (`models/barq.tash` CRC-32 `0x1f0f799b` integrity, Python wrapper, mixed-text preservation, CLI `--text`/`stdin`/`--file`/`--bench`, and bit-exact SHA-256 determinism across 1, 2, 4, and 8 threads).
 
 ## Benchmarks
 
@@ -147,27 +146,27 @@ Reference throughput measured on Windows x86_64 AVX2 (varies by hardware and thr
 
 | Target | Workload | 1 Thread | 4 Threads | 8 Threads |
 |---|---|---|---|---|
-| CLI (`barq.exe`) | MSA + Classical (534K words) | 55,375 words/s | 103,968 words/s | 119,041 words/s |
-| CLI (`barq.exe`) | Mixed Arabic benchmark | 50,535 words/s | 126,556 words/s | 128,448 words/s |
-| Python (`barq.dll`) | Mixed Arabic benchmark | 52,134 words/s | - | 124,259 words/s |
+| CLI (`barq.exe`) | MSA + Classical (534K words) | 56,741 words/s | 131,651 words/s | 167,816 words/s |
+| CLI (`barq.exe`) | Mixed Arabic benchmark | 62,811 words/s | 123,926 words/s | 157,764 words/s |
+| Python (`barq.dll`) | Mixed Arabic benchmark | 52,463 words/s | - | 158,050 words/s |
 
-Model load time: 68–73 ms.
+Model load time: 65–80 ms.
 
 ### Accuracy
 
 | Dataset | Domain | Words | DER | WER | WER (No-End) | Irab Error |
 |---|---|---|---|---|---|---|
-| Unified 5-Set Total | MSA + Classical (11,142 sents) | 156,858 | 3.973% | 13.837% | 8.993% | 6.287% |
-| Unified 6-Set Total | MSA + Classical + Fadel (11,440 sents) | 200,510 | 4.150% | 14.032% | 9.603% | 5.932% |
-| Tigre Val-5k | Classical Hadith & Fiqh | 58,390 | 3.682% | 12.273% | 8.053% | 5.588% |
-| Tigre Test-5k | Classical Hadith & Fiqh | 57,983 | 3.728% | 12.267% | 8.116% | 5.541% |
-| Fadel (Parquet) | Classical Arabic (298 passages) | 43,652 | 4.845% | 14.732% | 11.796% | 4.657% |
-| WikiNews 2014 | Modern News | 16,206 | 3.635% | 13.588% | 5.837% | 9.157% |
-| WikiNews 2014 (Multi-ref) | Modern News | 15,358 | 3.575% | 13.322% | 5.710% | 9.031% |
-| WikiNews 2024 (Multi-ref) | Modern News | 8,921 | 8.206% | 35.624% | 32.227% | 5.773% |
-| I'rab Gold Test (ALL) | MSA + Tech (2,000 sents) | 18,912 | 3.208% | 12.442% | 9.819% | 3.823% |
-| I'rab Gold Test (MSA) | Modern Standard Arabic (1,000 sents) | 9,325 | 3.105% | 12.601% | 9.576% | 4.290% |
-| I'rab Gold Test (TECH) | Software & Tech UI (1,000 sents) | 9,587 | 3.313% | 12.287% | 10.055% | 3.369% |
+| Unified 5-Set Total | MSA + Classical (11,142 sents) | 156,857 | 3.882% | 13.517% | 8.919% | 6.011% |
+| Unified 6-Set Total | MSA + Classical + Fadel (11,440 sents) | 200,509 | 4.064% | 13.739% | 9.538% | 5.677% |
+| Tigre Val-5k | Classical Hadith & Fiqh | 58,389 | 3.601% | 11.977% | 8.032% | 5.301% |
+| Tigre Test-5k | Classical Hadith & Fiqh | 57,982 | 3.663% | 12.024% | 8.085% | 5.309% |
+| Fadel (Parquet) | Classical Arabic (298 passages) | 43,652 | 4.780% | 14.538% | 11.761% | 4.476% |
+| WikiNews 2014 | Modern News | 16,206 | 3.496% | 13.045% | 5.609% | 8.830% |
+| WikiNews 2014 (Multi-ref) | Modern News | 15,358 | 3.425% | 12.723% | 5.469% | 8.653% |
+| WikiNews 2024 (Multi-ref) | Modern News | 8,922 | 8.088% | 35.519% | 32.089% | 5.559% |
+| I'rab Gold Test (ALL) | MSA + Tech (2,000 sents) | 18,912 | 2.798% | 11.210% | 8.873% | 3.395% |
+| I'rab Gold Test (MSA) | Modern Standard Arabic (1,000 sents) | 9,325 | 2.831% | 11.635% | 8.933% | 3.828% |
+| I'rab Gold Test (TECH) | Software & Tech UI (1,000 sents) | 9,587 | 2.765% | 10.796% | 8.814% | 2.973% |
 
 You can also evaluate BARQ locally (and optionally compare against Rawi ONNX) using [`tests/benchmark_vs_rawi.py`](tests/benchmark_vs_rawi.py).
 
