@@ -1,33 +1,4 @@
-/*
- * BARQ — High-Speed Hybrid Arabic Diacritization Engine
- * Copyright (C) 2026 Planet BlindTech
- *
- * This program is free software: you can redistribute it and/or modify
- * it under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or
- * (at your option) any later version.
- *
- * This program is distributed in the hope that it will be useful,
- * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- * GNU General Public License for more details.
- *
- * You should have received a copy of the GNU General Public License
- * along with this program.  If not, see <https://www.gnu.org/licenses/>.
- */
-
 #include "tashkeel/diacritizer.hpp"
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <shellapi.h>
-#endif
 
 #include <chrono>
 #include <fstream>
@@ -38,31 +9,6 @@
 #include <vector>
 
 int main(int argc, char** argv) {
-#ifdef _WIN32
-    SetConsoleCP(CP_UTF8);
-    SetConsoleOutputCP(CP_UTF8);
-    std::vector<std::string> win_args_storage;
-    std::vector<char*> win_argv;
-    int wargc = 0;
-    if (LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc)) {
-        win_args_storage.reserve(static_cast<size_t>(wargc));
-        win_argv.reserve(static_cast<size_t>(wargc));
-        for (int i = 0; i < wargc; ++i) {
-            int bytes = WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, nullptr, 0, nullptr, nullptr);
-            std::string u8(bytes > 0 ? static_cast<size_t>(bytes - 1) : 0, '\0');
-            if (bytes > 1) {
-                WideCharToMultiByte(CP_UTF8, 0, wargv[i], -1, &u8[0], bytes, nullptr, nullptr);
-            }
-            win_args_storage.push_back(std::move(u8));
-        }
-        LocalFree(wargv);
-        for (auto& s : win_args_storage) {
-            win_argv.push_back(&s[0]);
-        }
-        argc = wargc;
-        argv = win_argv.data();
-    }
-#endif
     if (argc < 2) {
         std::cerr << "Usage:\n"
                   << "  " << argv[0] << " <model.tash> [--text \"...\"]\n"
