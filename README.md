@@ -168,8 +168,6 @@ Model load time: 65–80 ms.
 | I'rab Gold Test (MSA) | Modern Standard Arabic (1,000 sents) | 9,325 | 2.831% | 11.635% | 8.933% | 3.828% |
 | I'rab Gold Test (TECH) | Software & Tech UI (1,000 sents) | 9,587 | 2.765% | 10.796% | 8.814% | 2.973% |
 
-You can also evaluate BARQ locally (and optionally compare against Rawi ONNX) using [`tests/benchmark_vs_rawi.py`](tests/benchmark_vs_rawi.py).
-
 ## Documentation
 
 For pipeline internals, the `TZSH`/`TASH` binary format, and the `LightningBiIrab` architecture, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
