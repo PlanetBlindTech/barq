@@ -2,12 +2,12 @@
 
 BARQ is a fast Arabic diacritization (Tashkeel) library developed by [PlanetBlindTech](https://github.com/PlanetBlindTech) with assistance from [Riad Assoum](https://github.com/riadassoum) for screen readers and Arabic TTS pipelines.
 
-It combines a statistical and morphological decoder with a quantized neural model (`LightningBiIrab`) in a single 5.26 MB model file (`models/barq.tash`).
+It combines a statistical and morphological decoder with a quantized neural model (`LightningBiIrab`) in a single 5.13 MB model file (`models/barq.tash`).
 
 ## Highlights
 
-- **High speed:** Sustains 56K–62K words/s on a single thread and over 155K words/s multi-threaded, with ~65–80 ms model load time.
-- **Compact model:** Ships as a single model (`models/barq.tash`) covering 355,087 indexed words plus OOV and morphological analysis.
+- **High speed:** Sustains 85K–88K words/s on a single thread and 250K–330K+ words/s multi-threaded, with ~25 ms warm model load time and ~15–18 MB steady RAM.
+- **Compact model:** Ships as a single model (`models/barq.tash`) covering 372,732 indexed words plus OOV and morphological analysis.
 - **Cross-platform:** Prebuilt binaries and wrappers for Linux, Windows, Android, Python, and C/C++.
 
 ## Usage
@@ -135,38 +135,43 @@ pytest -v tests/test_barq.py
 
 Verified local test results:
 
-- **C API (`tests/test_c_api.c`):** Passed (`barq_*` and `tashkeel_*` symbols, `barq_diacritize_into` buffer bounds, weights, null guards, `vocab=355087`).
-- **Model & Python/CLI suite (`tests/test_barq.py`):** All 5 tests passed (`models/barq.tash` CRC-32 `0x1f0f799b` integrity, Python wrapper, mixed-text preservation, CLI `--text`/`stdin`/`--file`/`--bench`, and bit-exact SHA-256 determinism across 1, 2, 4, and 8 threads).
+- **C API (`tests/test_c_api.c`):** Passed (`barq_*` and `tashkeel_*` symbols, `barq_diacritize_into` buffer bounds, `barq_diacritize_ex` / `style_flags`, weights, null guards, `vocab=372732`).
+- **Model & Python/CLI suite (`tests/test_barq.py`):** All 10 tests passed (`models/barq.tash` `method=4` parallel-streamed container, CRC-32 `0x3658cd07` integrity, Python wrapper, mixed-text preservation, per-call thread-safe options, style flags & diptotes, UTF-16/emoji parity, morphological checks, CLI `--text`/`stdin`/`--file`/`--bench`, and bit-exact SHA-256 determinism across 1, 2, 4, and 8 threads).
 
 ## Benchmarks
 
 ### Speed
 
-Reference throughput measured on Windows x86_64 AVX2 (varies by hardware and thread count):
+Reference throughput measured on Windows x86_64 AVX2 (varies by hardware, thermal headroom, and thread count):
 
 | Target | Workload | 1 Thread | 4 Threads | 8 Threads |
 |---|---|---|---|---|
-| CLI (`barq.exe`) | MSA + Classical (534K words) | 56,741 words/s | 131,651 words/s | 167,816 words/s |
-| CLI (`barq.exe`) | Mixed Arabic benchmark | 62,811 words/s | 123,926 words/s | 157,764 words/s |
-| Python (`barq.dll`) | Mixed Arabic benchmark | 52,463 words/s | - | 158,050 words/s |
+| CLI (`barq.exe`) | Mixed Arabic benchmark (`arabic_bench.txt`) | 84,790 words/s | 257,894 words/s | 329,326 words/s |
+| Python (`barq.dll`) | Mixed Arabic benchmark (`arabic_bench.txt`) | 79,100 words/s | 225,670 words/s | 315,343 words/s |
 
-Model load time: 65–80 ms.
+Model warm load time: ~25 ms (`barq.exe` steady RAM: `18.20 MB` working set / `14.66 MB` private; peak load RAM: `27.46 MB`).
 
 ### Accuracy
 
+Default orthography enforces consistent lunar-lam sukun (`الْ`); pass `BARQ_STYLE_LUNAR_SUKUN_STRIP` (`style_flags=2`) to strip it for mixed-style classical benchmarks such as Tigre.
+
 | Dataset | Domain | Words | DER | WER | WER (No-End) | Irab Error |
 |---|---|---|---|---|---|---|
-| Unified 5-Set Total | MSA + Classical (11,142 sents) | 156,857 | 3.882% | 13.517% | 8.919% | 6.011% |
-| Unified 6-Set Total | MSA + Classical + Fadel (11,440 sents) | 200,509 | 4.064% | 13.739% | 9.538% | 5.677% |
-| Tigre Val-5k | Classical Hadith & Fiqh | 58,389 | 3.601% | 11.977% | 8.032% | 5.301% |
-| Tigre Test-5k | Classical Hadith & Fiqh | 57,982 | 3.663% | 12.024% | 8.085% | 5.309% |
-| Fadel (Parquet) | Classical Arabic (298 passages) | 43,652 | 4.780% | 14.538% | 11.761% | 4.476% |
-| WikiNews 2014 | Modern News | 16,206 | 3.496% | 13.045% | 5.609% | 8.830% |
-| WikiNews 2014 (Multi-ref) | Modern News | 15,358 | 3.425% | 12.723% | 5.469% | 8.653% |
-| WikiNews 2024 (Multi-ref) | Modern News | 8,922 | 8.088% | 35.519% | 32.089% | 5.559% |
-| I'rab Gold Test (ALL) | MSA + Tech (2,000 sents) | 18,912 | 2.798% | 11.210% | 8.873% | 3.395% |
-| I'rab Gold Test (MSA) | Modern Standard Arabic (1,000 sents) | 9,325 | 2.831% | 11.635% | 8.933% | 3.828% |
-| I'rab Gold Test (TECH) | Software & Tech UI (1,000 sents) | 9,587 | 2.765% | 10.796% | 8.814% | 2.973% |
+| Fadel (Parquet) | Classical Arabic (298 passages) | 43,652 | 2.963% | 7.791% | 4.893% | 4.183% |
+| AliOsm Test | Classical Arabic | 107,276 | 2.435% | 7.286% | 4.119% | 4.024% |
+| Tigre Val-5k (`STRIP`) | Classical Hadith & Fiqh | 58,389 | 3.439% | 11.452% | 7.652% | 5.051% |
+| Tigre Test-5k (`STRIP`) | Classical Hadith & Fiqh | 57,983 | 3.608% | 11.969% | 8.170% | 5.058% |
+| WikiNews 2014 | Modern News | 16,206 | 3.141% | 11.669% | 5.109% | 7.695% |
+| WikiNews 2014 (Multi-ref) | Modern News | 16,206 | 3.049% | 11.385% | 4.893% | 7.608% |
+| WikiNews 2024 (Multi-ref) | Modern News | 9,082 | 7.789% | 34.651% | 31.722% | 4.823% |
+| WikiNews 2024 (Conv-Neutral) | Modern News | 9,082 | 2.064% | 8.236% | 3.887% | 4.823% |
+| I'rab Gold Test (ALL) | MSA + Tech (2,000 sents) | 18,912 | 2.630% | 10.549% | 8.407% | 3.093% |
+| I'rab Gold Test (MSA) | Modern Standard Arabic (1,000 sents) | 9,325 | 2.597% | 10.756% | 8.311% | 3.399% |
+| I'rab Gold Test (TECH) | Software & Tech UI (1,000 sents) | 9,587 | 2.664% | 10.347% | 8.501% | 2.795% |
+| Grammar Stress Suite | Targeted Arabic Grammar | 757 | 1.829% | 6.341% | 3.435% | 3.831% |
+| Unified 5-Set Total (Default) | MSA + Classical (11,142 sents) | 157,866 | 4.516% | 16.194% | 12.138% | 5.574% |
+| Unified 6-Set Total (Default) | MSA + Classical + Fadel (11,440 sents) | 201,518 | 4.203% | 14.374% | 10.568% | 5.273% |
+| Unified 6-Set (Conv-Neutral) | MSA + Classical + Fadel | 201,518 | 3.852% | 13.084% | 9.204% | 5.217% |
 
 ## Documentation
 
