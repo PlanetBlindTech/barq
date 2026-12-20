@@ -1404,15 +1404,17 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         const auto* ch = reinterpret_cast<const CompressedFileHeader*>(base);
         if ((ch->method != TASH_COMP_DEFLATE &&
              ch->method != TASH_COMP_DEFLATE_PF &&
-             ch->method != TASH_COMP_DEFLATE_PF_MT) ||
+             ch->method != TASH_COMP_DEFLATE_PF_MT &&
+             ch->method != TASH_COMP_DEFLATE_PF_PAR) ||
             ch->uncompressed_size < sizeof(FileHeader) ||
             ch->uncompressed_size > (512u << 20)) {
             return fail_load("Invalid compressed model header");
         }
         const size_t decomp_sz = ch->uncompressed_size;
         expected_crc = ch->crc32;
-        std::unique_ptr<uint8_t[]> decomp(new uint8_t[decomp_sz]);
+        std::unique_ptr<uint8_t[]> decomp;
         if (ch->method == TASH_COMP_DEFLATE) {
+            decomp.reset(new uint8_t[decomp_sz]);
             size_t written = 0;
             bool ok = tiny_inflate_raw(
                 base + sizeof(CompressedFileHeader),
@@ -1421,6 +1423,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             if (!ok || written != decomp_sz) {
                 return fail_load("Failed to decompress model payload");
             }
+            unload();
         } else if (ch->method == TASH_COMP_DEFLATE_PF) {
             const size_t pf_cap = decomp_sz + 65536u;
             std::unique_ptr<uint8_t[]> pf_buf(new uint8_t[pf_cap]);
@@ -1429,12 +1432,16 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                 base + sizeof(CompressedFileHeader),
                 fsize - sizeof(CompressedFileHeader),
                 pf_buf.get(), pf_cap, &written);
-            if (!ok || written == 0 ||
-                !unfilter_tash_image(pf_buf.get(), written, decomp.get(), decomp_sz)) {
-                return fail_load("Failed to decompress or unfilter model payload");
+            if (!ok || written == 0) {
+                return fail_load("Failed to decompress model payload");
+            }
+            unload();
+            decomp.reset(new uint8_t[decomp_sz]);
+            if (!unfilter_tash_image(pf_buf.get(), written, decomp.get(), decomp_sz)) {
+                return fail_load("Failed to unfilter model payload");
             }
             pf_buf.reset();
-        } else {
+        } else if (ch->method == TASH_COMP_DEFLATE_PF_MT) {
             const uint32_t num_chunks = ch->flags;
             if (num_chunks == 0 || num_chunks > 16u) {
                 return fail_load("Invalid multi-chunk count in model header");
@@ -1490,13 +1497,97 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             } else {
                 inflate_chunk(0u);
             }
-            if (!all_ok.load(std::memory_order_relaxed) ||
-                !unfilter_tash_image(pf_buf.get(), static_cast<size_t>(total_pf), decomp.get(), decomp_sz)) {
-                return fail_load("Failed to parallel-decompress or unfilter model payload");
+            if (!all_ok.load(std::memory_order_relaxed)) {
+                return fail_load("Failed to parallel-decompress model payload");
+            }
+            unload();
+            decomp.reset(new uint8_t[decomp_sz]);
+            if (!unfilter_tash_image(pf_buf.get(), static_cast<size_t>(total_pf), decomp.get(), decomp_sz)) {
+                return fail_load("Failed to unfilter model payload");
             }
             pf_buf.reset();
+        } else {
+            const uint32_t num_chunks = ch->flags;
+            if (num_chunks == 0 || num_chunks > 32u) {
+                return fail_load("Invalid parallel-stream chunk count in model header");
+            }
+            const size_t hdr_bytes = sizeof(CompressedFileHeader) + static_cast<size_t>(num_chunks) * sizeof(CompressedChunkEntry);
+            if (hdr_bytes > fsize) {
+                return fail_load("Truncated parallel-stream chunk table in model");
+            }
+            CompressedChunkEntry chunks[32]{};
+            std::memcpy(chunks, base + sizeof(CompressedFileHeader), static_cast<size_t>(num_chunks) * sizeof(CompressedChunkEntry));
+            size_t comp_off[32]{};
+            uint64_t total_comp = 0;
+            uint32_t max_worker_uncomp = 0;
+            const uint64_t max_chunk_uncomp = static_cast<uint64_t>(decomp_sz) + (1u << 20);
+            for (uint32_t c = 0; c < num_chunks; ++c) {
+                if (chunks[c].comp_size == 0 || chunks[c].uncomp_size == 0 || chunks[c].uncomp_size > max_chunk_uncomp) {
+                    return fail_load("Invalid chunk size in parallel-stream model");
+                }
+                comp_off[c] = static_cast<size_t>(hdr_bytes + total_comp);
+                total_comp += chunks[c].comp_size;
+                if (total_comp > fsize - hdr_bytes) {
+                    return fail_load("Parallel-stream chunk offset out of bounds");
+                }
+                if (c >= 1u && chunks[c].uncomp_size > max_worker_uncomp) {
+                    max_worker_uncomp = chunks[c].uncomp_size;
+                }
+            }
+            if (hdr_bytes + total_comp != fsize) {
+                return fail_load("Parallel-stream payload size mismatch");
+            }
+            decomp.reset(new uint8_t[decomp_sz]());
+            {
+                std::unique_ptr<uint8_t[]> c0_buf(new uint8_t[chunks[0].uncomp_size]);
+                size_t w0 = 0;
+                const bool ok0 = tiny_inflate_raw(base + comp_off[0], chunks[0].comp_size,
+                                                  c0_buf.get(), chunks[0].uncomp_size, &w0);
+                if (!ok0 || w0 != chunks[0].uncomp_size ||
+                    !unfilter_tash_chunk(c0_buf.get(), chunks[0].uncomp_size, decomp.get(), decomp_sz)) {
+                    return fail_load("Failed to decode chunk 0 of parallel-stream model");
+                }
+            }
+            if (num_chunks > 1u) {
+                std::atomic<uint32_t> next_chunk{1u};
+                std::atomic<bool> all_ok{true};
+                const uint32_t n_workers = std::min<uint32_t>(4u, num_chunks - 1u);
+                auto worker_fn = [&]() {
+                    std::unique_ptr<uint8_t[]> scratch(new uint8_t[max_worker_uncomp]);
+                    while (all_ok.load(std::memory_order_relaxed)) {
+                        const uint32_t c = next_chunk.fetch_add(1u, std::memory_order_relaxed);
+                        if (c >= num_chunks) break;
+                        size_t w = 0;
+                        const bool ok = tiny_inflate_raw(
+                            base + comp_off[c],
+                            chunks[c].comp_size,
+                            scratch.get(),
+                            chunks[c].uncomp_size,
+                            &w);
+                        if (!ok || w != chunks[c].uncomp_size ||
+                            !unfilter_tash_chunk(scratch.get(), chunks[c].uncomp_size, decomp.get(), decomp_sz)) {
+                            all_ok.store(false, std::memory_order_relaxed);
+                            break;
+                        }
+                    }
+                };
+                if (n_workers > 1u) {
+                    std::vector<std::thread> workers;
+                    workers.reserve(n_workers - 1u);
+                    for (uint32_t wi = 1u; wi < n_workers; ++wi) {
+                        workers.emplace_back(worker_fn);
+                    }
+                    worker_fn();
+                    for (auto& w : workers) w.join();
+                } else {
+                    worker_fn();
+                }
+                if (!all_ok.load(std::memory_order_relaxed)) {
+                    return fail_load("Failed to parallel-decode parallel-stream model");
+                }
+            }
+            unload();
         }
-        unload();
         owned_buf_ = std::move(decomp);
         owned_size_ = decomp_sz;
         base = owned_buf_.get();
@@ -1542,6 +1633,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
         const bool compact_cb = (v7f & V7F_COMPACT_CORE_BG) != 0;
         const bool compact_cb32 = (v7f & V7F_COMPACT_CORE_BG_32) != 0;
         const bool compact_cb32b = (v7f & V7F_COMPACT_CORE_BG_32B) != 0;
+        const bool compact_cb8b = (v7f & V7F_COMPACT_CORE_BG_8B) != 0;
         const bool compact_val = (v7f & V7F_COMPACT_VALENCY) != 0;
         const bool dict_val = (v7f & V7F_VALENCY_DICT) != 0;
         const uint64_t wm_3b_base_bytes = (((static_cast<uint64_t>(hdr5->word_meta_count) + 31u) >> 5) * sizeof(uint32_t) + 7u) & ~7ull;
@@ -1550,7 +1642,7 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
             : (uint64_t(hdr5->word_meta_count) * (compact_meta ? sizeof(WordMetaV8) : sizeof(WordMetaV3)));
         const uint64_t ng_bytes = hdr6 ? (compact_ng ? uint64_t(hdr6->ngram_capacity) : uint64_t(hdr6->ngram_capacity) * sizeof(NgramEntryV6)) : 0;
         const uint64_t val_bytes = hdr7 ? ((compact_val || dict_val) ? uint64_t(hdr7->valency_count) : uint64_t(hdr7->valency_count) * sizeof(uint32_t)) : 0;
-        const uint64_t cb_bytes = hdr7 ? ((compact_cb || compact_cb32 || compact_cb32b) ? uint64_t(hdr7->core_bg_capacity) : uint64_t(hdr7->core_bg_capacity) * sizeof(CoreBgEntryV7)) : 0;
+        const uint64_t cb_bytes = hdr7 ? ((compact_cb || compact_cb32 || compact_cb32b || compact_cb8b) ? uint64_t(hdr7->core_bg_capacity) : uint64_t(hdr7->core_bg_capacity) * sizeof(CoreBgEntryV7)) : 0;
         if (!in_range(hdr5->fst_blob_offset, hdr5->fst_blob_size) ||
             !in_range(hdr5->word_meta_offset, wm_bytes) ||
             !in_range(hdr5->candidates_offset, uint64_t(hdr5->candidates_count) * (cand5 ? sizeof(WordCandidateV5) : sizeof(WordCandidateV3))) ||
@@ -1688,7 +1780,11 @@ bool Diacritizer::load(const std::string& model_path, std::string* err_msg) {
                 irab2_feat_count_ = static_cast<uint8_t>(hdr7->irab2_feat_count ? hdr7->irab2_feat_count : IRAB2_NUM_FEATURES);
             }
             if (hdr7->core_bg_capacity > 0) {
-                if (compact_cb32b) {
+                if (compact_cb8b) {
+                    if (!core_bg_.init_compact8b(base + hdr7->core_bg_offset, hdr7->core_bg_capacity)) {
+                        return fail_load("Invalid compact8b V7 core_bg blob");
+                    }
+                } else if (compact_cb32b) {
                     if (!core_bg_.init_compact32b(base + hdr7->core_bg_offset, hdr7->core_bg_capacity)) {
                         return fail_load("Invalid compact32b V7 core_bg blob");
                     }
@@ -6025,9 +6121,10 @@ std::string Diacritizer::diacritize_internal(
         uint32_t a;
         uint32_t b;
     };
-    constexpr size_t CAND_CACHE_SETS = 8192u;
+    constexpr size_t CAND_CACHE_SETS = 4096u;
     constexpr size_t CAND_CACHE_WAYS = 2u;
-    constexpr size_t CAND_POOL_CAP = 131072u;
+    constexpr size_t CAND_CACHE_MAX_LEN = 20u;
+    constexpr size_t CAND_POOL_CAP = 65536u;
     struct CandCacheEntry {
         const Diacritizer* owner = nullptr;
         uint64_t epoch = 0;
@@ -6049,7 +6146,7 @@ std::string Diacritizer::diacritize_internal(
         uint8_t is_adj_like = 0;
         uint8_t top_pos = POS_UNK;
         SurfaceInfo si;
-        uint8_t syms[MAX_WORD_LEN];
+        uint8_t syms[CAND_CACHE_MAX_LEN];
     };
     struct CoreBgCacheSlot {
         uint8_t queried_mask = 0; // bit0=L, bit1=R, bit2=C
@@ -6085,7 +6182,7 @@ std::string Diacritizer::diacritize_internal(
         std::vector<uint32_t> beam_opts;
         std::vector<int32_t> override_idx;
         std::vector<Cand> override_cands;
-        // 2-way 16384-slot pool-backed candidate cache
+        // Compact 2-way 4096-set lazy-grown candidate cache (single bulk memcpy on hit)
         std::vector<CandCacheEntry> cand_cache;
         std::vector<uint8_t> cand_cache_lru;
         std::vector<Cand> cand_pool;
@@ -6163,7 +6260,7 @@ std::string Diacritizer::diacritize_internal(
     if (sc_buf.cand_cache.size() != CAND_CACHE_SETS * CAND_CACHE_WAYS) {
         sc_buf.cand_cache.resize(CAND_CACHE_SETS * CAND_CACHE_WAYS);
         sc_buf.cand_cache_lru.assign(CAND_CACHE_SETS, 0);
-        sc_buf.cand_pool.resize(CAND_POOL_CAP);
+        sc_buf.cand_pool.clear();
         sc_buf.cand_pool_head = 0;
         sc_buf.cand_pool_gen = 1;
     }
@@ -6343,6 +6440,15 @@ std::string Diacritizer::diacritize_internal(
 
     for (auto& t : ctx.toks) {
         const uint8_t* ts = &ctx.syms[t.off];
+        if (t.n > CAND_CACHE_MAX_LEN) {
+            build_candidates(ctx, t, opts.restore_spelling);
+            if (t.cand_count > 0) {
+                t.top_verb = ctx.cands[t.cand_begin].verb_pattern;
+                t.top_pos = ctx.cands[t.cand_begin].pos_tag;
+            }
+            t.xflags = compute_extra_surf_flags(ts, t.n, t.si, t.surf_flags);
+            continue;
+        }
         const uint32_t h = fnv1a_32_syms(ts, t.n);
         const size_t set_idx = static_cast<size_t>(h & (CAND_CACHE_SETS - 1u));
         const size_t base_slot = set_idx * CAND_CACHE_WAYS;
@@ -6387,10 +6493,14 @@ std::string Diacritizer::diacritize_internal(
                 t.top_pos = ctx.cands[t.cand_begin].pos_tag;
             }
             t.xflags = compute_extra_surf_flags(ts, t.n, t.si, t.surf_flags);
-            if (t.n <= MAX_WORD_LEN && t.cand_count <= 32u) {
+            if (t.cand_count <= 32u) {
                 if (sc_buf.cand_pool_head + t.cand_count > CAND_POOL_CAP) {
                     sc_buf.cand_pool_head = 0;
                     ++sc_buf.cand_pool_gen;
+                }
+                if (sc_buf.cand_pool_head + t.cand_count > sc_buf.cand_pool.size()) {
+                    const size_t need = static_cast<size_t>(sc_buf.cand_pool_head) + t.cand_count;
+                    sc_buf.cand_pool.resize(std::min<size_t>(CAND_POOL_CAP, std::max<size_t>(2048u, need * 2u)));
                 }
                 CandCacheEntry& e0 = sc_buf.cand_cache[base_slot];
                 CandCacheEntry& e1 = sc_buf.cand_cache[base_slot + 1u];
@@ -10130,21 +10240,16 @@ std::string Diacritizer::diacritize_internal(
                 c.diac[k] = u;
             }
         }
+        if ((c.flags & CF_HAS_AL) && t.si.al_len >= 2 && t.si.al_lam_pos < t.n && t.si.al_len < t.n &&
+            !is_sun_letter(ctx.syms[t.off + t.si.al_len])) {
+            if ((opts.style_flags & 2u) != 0u) {
+                if (c.diac[t.si.al_lam_pos] == DIAC_SUKUN) c.diac[t.si.al_lam_pos] = DIAC_NONE;
+            } else if (c.diac[t.si.al_lam_pos] == DIAC_NONE) {
+                c.diac[t.si.al_lam_pos] = DIAC_SUKUN;
+            }
+        }
         if (opts.style_flags != 0u) {
             const uint8_t* ts = &ctx.syms[t.off];
-            if ((opts.style_flags & 1u) != 0u) {
-                if (t.si.al_len >= 2 && t.si.al_lam_pos < t.n && t.si.al_len < t.n &&
-                    (c.flags & CF_HAS_AL) && !is_sun_letter(ts[t.si.al_len]) &&
-                    c.diac[t.si.al_lam_pos] == DIAC_NONE) {
-                    c.diac[t.si.al_lam_pos] = DIAC_SUKUN;
-                }
-            } else if ((opts.style_flags & 2u) != 0u) {
-                if (t.si.al_len >= 2 && t.si.al_lam_pos < t.n && t.si.al_len < t.n &&
-                    (c.flags & CF_HAS_AL) && !is_sun_letter(ts[t.si.al_len]) &&
-                    c.diac[t.si.al_lam_pos] == DIAC_SUKUN) {
-                    c.diac[t.si.al_lam_pos] = DIAC_NONE;
-                }
-            }
             if ((opts.style_flags & 4u) != 0u) {
                 for (size_t k = 0; k < t.n; ++k) {
                     if (ts[k] == S_ALEF_HAMZA_B && c.diac[k] == DIAC_NONE) {
@@ -10560,8 +10665,17 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                 const Token* nx = (i + 1 < W && !ctx.toks[i + 1].boundary_before) ? &ctx.toks[i + 1] : nullptr;
                 const uint8_t* ts = &ctx.syms[t.off];
 
+                auto is_awwal_tok = [&](const Token& tk) -> bool {
+                    const uint8_t* ks = &ctx.syms[tk.off];
+                    if (tk.n == 3 && ks[0] == S_ALEF_HAMZA_A && ks[1] == S_WAW && ks[2] == S_LAM) return true;
+                    if (tk.n == 4 && (ks[0] == S_WAW || ks[0] == S_FEH) &&
+                        ks[1] == S_ALEF_HAMZA_A && ks[2] == S_WAW && ks[3] == S_LAM) return true;
+                    return false;
+                };
+
                 // Guard مَنْ vs مِنْ before non-verb nouns & idafa heads (مِنْ كُلِّ، مِنْ أَفْضَلِ، مِنَ الْمُحَادَثَاتِ)
-                if (pt && (pt->surf_flags & SF_MAN) && pc->diac[pt->n - 2] == DIAC_FATHA &&
+                const bool prev2_is_awwal = (pt && !pt->boundary_before && pt->n == 2 && i >= 2 && is_awwal_tok(ctx.toks[i - 2]));
+                if (pt && !prev2_is_awwal && (pt->surf_flags & SF_MAN) && pc->diac[pt->n - 2] == DIAC_FATHA &&
                     !(t.surf_flags & SF_THEMMA)) {
                     const Cand& pre_cur = get_cand(i);
                     const uint8_t pre_cf = diac_family(pre_cur.diac[pre_cur.case_pos]);
@@ -10632,7 +10746,16 @@ BARQ_NOINLINE void Diacritizer::apply_pass2_grammar(const Ctx& ctx, const std::v
                         !(nx->n == 5 && nxms[1] == S_AIN && nxms[2] == S_QAF && nxms[3] == S_WAW && nxms[4] == S_BEH) &&
                         !(nx->n == 4 && nxms[1] == S_WAW && nxms[2] == S_NOON && nxms[3] == S_SEEN) &&
                         !(nx->n == 4 && nxms[1] == S_HAH && nxms[2] == S_YEH);
-                    if (cur_mn.diac[t.n - 2] == DIAC_KASRA && (orig_man_jussive || exp_man_verb || yeh_imperf_verb)) {
+                    const bool man_prev_awwal = (pt && !t.boundary_before && t.n == 2 && is_awwal_tok(*pt));
+                    const bool man_next_part =
+                        !nx->si.al_len && !nx->si.has_prep &&
+                        ((nx->n == 2 && ((nxms[0] == S_LAM && (nxms[1] == S_ALEF || nxms[1] == S_NOON)) ||
+                                         (nxms[0] == S_QAF && nxms[1] == S_DAL))) ||
+                         (nx->n == 3 && nxms[0] == S_LAM && nxms[1] == S_YEH && nxms[2] == S_SEEN) ||
+                         (nx->n == 4 && nxms[0] == S_LAM && nxms[1] == S_YEH && nxms[2] == S_SEEN && nxms[3] == S_TEH));
+                    if (cur_mn.diac[t.n - 2] == DIAC_KASRA &&
+                        (orig_man_jussive || exp_man_verb || yeh_imperf_verb ||
+                         man_prev_awwal || man_next_part)) {
                         int32_t best_sc = NEG_INF; uint32_t best_k = UINT32_MAX;
                         for (uint32_t k = 0; k < t.cand_count; ++k) {
                             const Cand& ac = ctx.cands[t.cand_begin + k];

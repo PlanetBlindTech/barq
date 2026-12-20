@@ -27,7 +27,8 @@ UTF-8 Input Text
    |  - Lookup across Primary FST (348,291 words) + Overlay FST (+24,441 words,
    |    372,732 total) using unrolled 256-bit superblock popcount (rank256_popcnt)
    |  - WordMeta3B (WordMetaV9Compact: 32-word block base + 3 B/word metadata)
-   |  - Relaxed Alef/Hamza/Teh-Marbuta fallback with 2-way 8,192-set cache
+   |  - Relaxed Alef/Hamza/Teh-Marbuta fallback with compact 2-way 4,096-set
+   |    lazy-grown bulk-copied candidate cache (words <= 20 chars)
    |  - Morphological analyzer: proclitics + 12 attached suffixes (SUFFIXES[12])
    |  - Lazily initialized Split-BFS compact GBDTs: OOV (1,275 trees) + Morph (384 trees)
    |  - Syntactic case-ending expansion (MAX_CANDS = 24 -> pruned to beam_k_lim = 10)
@@ -40,22 +41,24 @@ UTF-8 Input Text
    |  - Scores end[15], fam[5], tan[2], pron[4] log-probabilities & CRF transitions
    v
 [5. Syntactic Viterbi, Pass-2 Core2 & Separated Grammar/Post-Rules]  (diacritizer.cpp)
-   |  - Evaluates structural transitions (24-role matrix, CoreBg32B 2-level bucketed
-   |    table, ValencyDict, ExtraCore, Arabic grammar constraints)
+   |  - Evaluates structural transitions (24-role matrix, CoreBg8B 2-level bucketed
+   |    split-alt table with inline bit-15 has_alt flag, ValencyDict, ExtraCore,
+   |    Arabic grammar constraints)
    |  - Tracks structural SynState hypotheses (depth, idafa, pp, head/prev NP family)
    |  - Pass-2 Core2 GBDT refinement (410 trees, 80 features, lockstep branch-and-bound
    |    pruning + within-group stem ranking + AVX2/NEON SIMD traversal)
    |  - Separated BARQ_NOINLINE apply_pass2_grammar and apply_post_rules (early last_s
    |    pre-gates; morphological/syntactic invariants applied without perturbing trained
    |    model features)
-   |  - Emission-stage harakat hygiene, preserve_input_diac, style_flags & UTF-8 output
+   |  - Emission-stage harakat hygiene, default lunar-lam sukun (opt-out via
+   |    BARQ_STYLE_LUNAR_SUKUN_STRIP), preserve_input_diac, style_flags & UTF-8 output
    v
 Diacritized UTF-8 Output
 ```
 
 ---
 
-## 2. Binary Model Format (`models/barq.tash`, `5,373,121` bytes / `5.12 MB`)
+## 2. Binary Model Format (`models/barq.tash`, `5,374,727` bytes / `5.13 MB`)
 
 ### 2.1 Outer `TZSH` Compressed Container
 
@@ -64,34 +67,34 @@ To reduce package and APK size and accelerate load time without requiring an ext
 | Field | Type | Value in `barq.tash` | Notes |
 |---|---|---|---|
 | `magic` | `uint32_t` | `0x48535A54` (`"TZSH"` in little-endian) | Lossless compressed container identifier |
-| `method` | `uint16_t` | `3` (`TASH_COMP_DEFLATE_PF_MT`) | 4 balanced Zopfli-15 chunks of `TPF2` pre-filtered payload decoded in parallel; backward-compatible with `2` (`TASH_COMP_DEFLATE_PF`) and `1` (`TASH_COMP_DEFLATE`) |
-| `flags` | `uint16_t` | `4` | Chunk count; followed by `4` x 8-byte `CompressedChunkEntry` (`comp_size`, `uncomp_size`) records |
-| `uncompressed_size` | `uint32_t` | `12,865,156` bytes | Exact inner `.tash` image size |
-| `crc32` | `uint32_t` | `0xC11B2CCF` | Verified concurrently via slice-by-8 IEEE CRC-32 overlapping tree/table binding |
+| `method` | `uint16_t` | `4` (`TASH_COMP_DEFLATE_PF_PAR`) | 9 section-aligned Zopfli-15 `TPF2` substreams inflated and unfiltered in parallel directly into the final buffer; backward-compatible with `3` (`TASH_COMP_DEFLATE_PF_MT`), `2` (`TASH_COMP_DEFLATE_PF`), and `1` (`TASH_COMP_DEFLATE`) |
+| `flags` | `uint16_t` | `9` | Chunk count; followed by `9` x 8-byte `CompressedChunkEntry` (`comp_size`, `uncomp_size`) records |
+| `uncompressed_size` | `uint32_t` | `12,503,684` bytes | Exact inner `.tash` image size |
+| `crc32` | `uint32_t` | `0x3658CD07` | Verified concurrently via slice-by-8 IEEE CRC-32 overlapping tree/table binding |
 
-At load time, `tiny_inflate_raw` (`cpp/include/tashkeel/tiny_inflate.hpp`, using `cnt < 56` bit-buffer refill and an 11-bit canonical Huffman LUT `INFLATE_LUT_BITS = 11`) decompresses the 4 balanced chunks in parallel, `unfilter_tash_image` (`cpp/include/tashkeel/tash_prefilter.hpp`) reconstructs the exact image (including `TPF2` transforms for `WordMeta3B`, `ValencyDict`, `CoreBg32B`, `SparseW2R`, and candidate repeat-core/delta-`log_prob_q` coding), and BARQ verifies `crc32_ieee(...) == ch->crc32` concurrently before finalizing. Header and section bounds are validated with `uint64_t` arithmetic for 32-bit (`armeabi-v7a`) safety. Uncompressed raw `.tash` images can also be loaded directly via read-only memory mapping (`mmap` on POSIX, `CreateFileMapping` on Windows) without extra heap allocation.
+At load time, chunk `0` (header and `word_meta`) is inflated and unfiltered first using `tiny_inflate_raw` (`cpp/include/tashkeel/tiny_inflate.hpp`, using `cnt < 56` bit-buffer refill and an 11-bit canonical Huffman LUT `INFLATE_LUT_BITS = 11`) and `unfilter_tash_chunk` (`cpp/include/tashkeel/tash_prefilter.hpp`). Up to 4 worker threads then decode chunks `1..8` (including sliced candidate streams `TPF_CANDS_V5_REP_LP_SLICE`, `TPF_CORE_BG_8B`, `TPF_WORD_META_3B`, `TPF_VALENCY_DICT`, and `TPF_SPARSE_W2R`) directly into the final image, each holding only one bounded scratch buffer. Immediately after workers join, BARQ unmaps the compressed file (`unload()`) and verifies `crc32_ieee(...) == ch->crc32` concurrently before finalizing. Header and section bounds are validated with `uint64_t` arithmetic for 32-bit (`armeabi-v7a`) safety. Uncompressed raw `.tash` images can also be loaded directly via read-only memory mapping (`mmap` on POSIX, `CreateFileMapping` on Windows) without extra heap allocation.
 
 ### 2.2 Inner `TASH` Section Layout (`356`-Byte `FileHeaderV9`)
 
-Header metadata: `magic = 0x48534154` (`"TASH"`), `version = 9`, base `flags = 0x001F`, `v7_flags = 0x00C0` (`V7F_VALENCY_DICT | V7F_COMPACT_CORE_BG_32B`), `v8_flags = 0x0003`, `v9_flags = 0x002F` (`V9F_COMPACT_META_3B | V9F_DUAL_FST | ...`).
+Header metadata: `magic = 0x48534154` (`"TASH"`), `version = 9`, base `flags = 0x001F`, `v7_flags = 0x0140` (`V7F_VALENCY_DICT | V7F_COMPACT_CORE_BG_8B`), `v8_flags = 0x0003`, `v9_flags = 0x002F` (`V9F_COMPACT_META_3B | V9F_DUAL_FST | ...`).
 
 | Section | Offset (Bytes) | Size / Count | Encoding & Structural Notes |
 |---|---|---|---|
-| `fst_blob` | `360` | `2,730,349` B | Dual-FST: Primary FST (`348,291` words, `2,376,245` B) + Overlay FST (`+24,441` words, `354,096` B); 38-symbol bitmask + unrolled `rank256_popcnt` superblocks |
+| `fst_blob` | `360` | `2,730,349` B | Dual-FST: Primary FST (`348,291` words, `2,376,245` B) + Overlay FST (`+24,441` words, `354,093` B); 38-symbol bitmask + unrolled `rank256_popcnt` superblocks |
 | `word_meta` | `2,730,712` | `1,164,788` B (`11,648` x `4` B bases + `372,732` x `3` B) | `WordMetaV9Compact` (`WordMeta3B`: 32-word block `cand_start` bases + `local_off`, packed `word_len`/`cand_count`, `role_flags`) |
-| `candidates` | `3,895,504` | `804,664` x `5` B (`4,023,320` B) | `WordCandidateV5` (`20`-bit `core_offset`, `4`-bit `ending_id`, `4`-bit `flags`, `12`-bit `log_prob_q`; repeat-core/delta-`log_prob_q` pre-filtered on disk) |
+| `candidates` | `3,895,504` | `804,664` x `5` B (`4,023,320` B) | `WordCandidateV5` (`20`-bit `core_offset`, `4`-bit `ending_id`, `4`-bit `flags`, `12`-bit `log_prob_q`; sliced repeat-core/delta-`log_prob_q` pre-filtered on disk) |
 | `core_pool` | `7,918,824` | `144,968` B | 4-bit nibble-packed deduplicated core diacritic sequences (`DIAC_NONE..DIAC_SHADDA_KASRATAN`) |
 | `trans_matrix` | `8,063,792` | `129,600` x `int16_t` (`259,200` B) | First-order `(24 prev_role x 15 prev_end) x (24 curr_role x 15 curr_end)` transition matrix |
 | `oov_trees` | `8,322,992` | `616,368` B (`1,275` trees) | Split-BFS compact GBDT (`15` classes, `152,813` nodes, lazy fast-tree build on first OOV, AVX2/NEON batched traversal) |
 | `morph_trees` | `8,939,360` | `95,248` B (`384` trees) | Compact 4-byte packed stem morphology GBDT (`12` `MorphClass` classes, `23,424` nodes, lazy fast-tree build on first morphological fallback) |
 | `weights` | `9,034,608` | `13` x `int32_t` (`52` B) | `[900, 800, 1475, 1200, 0, 300, 400, 200, 450, 250, 2400, 1000, 400]` |
 | `valency` | `9,034,664` | `558,208` B | `ValencyDict`: sparse 64-bit bitmap + `rank256_popcnt` superblocks + `19,054`-entry 32-bit `ValencyInfo` dictionary + `214,776` x `uint16_t` indices |
-| `core_bg` | `9,592,872` | `1,636,716` B (`130,589` entries) | `CoreBg32B`: 2-level bucket index (`1,025` x `uint32_t` super-offsets + `65,537` x `uint8_t` local offsets) + `12`-byte `CompactCoreBgEntry32` (`key32` + `best/alt core_h` + `best/alt bonus`) |
-| `v7_weights` | `11,229,592` | `12` x `int32_t` (`48` B) | `[700, 1675, 1900, 950, 800, 900, 925, 0, 300, 6450, 0, 50]` |
-| `extra_core` | `11,229,640` | `68,682` B (`2,162` entries) | Sparse bitmap + `rank256_popcnt` superblocks + packed alternate core stem forms across `1,780` multi-reading words |
-| `core2_trees` | `11,298,328` | `414,224` B (`410` trees, `103,142` nodes) | Pass-2 `80`-feature Core disambiguation GBDT (`2` classes, lockstep branch-and-bound pruned) |
-| `v8_weights` | `11,712,552` | `3` x `int32_t` (`12` B) | `[1000, 0, 0]` |
-| `neural_irab` | `11,712,576` | `1,152,580` B | `NRAB` v2 binary weights (`1,018,427` trainable params, 64-byte aligned tensors, `NRAB_FLAG_SPARSE_W2R = 1` sparse word-to-row bitmap) |
+| `core_bg` | `9,592,872` | `1,275,236` B (`130,589` entries, `35,623` alt) | `CoreBg8B`: 2-level bucket index (`1,025` x `uint32_t` super-offsets + `65,537` x `uint8_t` local offsets) + `8`-byte aligned `CompactCoreBgMain8` (`key32` + `best_core_h` + `best_bonus` with inline bit-15 `has_alt`) + sparse `rank256_popcnt` bitmap + `4`-byte `CompactCoreBgAlt4` |
+| `v7_weights` | `10,868,112` | `12` x `int32_t` (`48` B) | `[700, 1675, 1900, 950, 800, 900, 925, 0, 300, 6450, 0, 50]` |
+| `extra_core` | `10,868,160` | `68,682` B (`2,162` entries) | Sparse bitmap + `rank256_popcnt` superblocks + packed alternate core stem forms across `1,780` multi-reading words |
+| `core2_trees` | `10,936,848` | `414,224` B (`410` trees, `103,142` nodes) | Pass-2 `80`-feature Core disambiguation GBDT (`2` classes, lockstep branch-and-bound pruned) |
+| `v8_weights` | `11,351,072` | `3` x `int32_t` (`12` B) | `[1000, 0, 0]` |
+| `neural_irab` | `11,351,104` | `1,152,580` B | `NRAB` v2 binary weights (`1,018,427` trainable params, 64-byte aligned tensors, `NRAB_FLAG_SPARSE_W2R = 1` sparse word-to-row bitmap) |
 | `v9_weights` | *(inline in hdr)* | `8` x `int32_t` (`32` B) | `[3800, 2400, 700, 1200, 800, 0, 200, 900]` |
 
 ---

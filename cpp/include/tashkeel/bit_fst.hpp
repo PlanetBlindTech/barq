@@ -703,8 +703,13 @@ public:
         compact_loc_ = nullptr;
         compact_entries_ = nullptr;
         compact_entries32_ = nullptr;
+        compact_main8_ = nullptr;
+        compact_alt_bits_ = nullptr;
+        compact_alt_super_ = nullptr;
+        compact_alt4_ = nullptr;
         compact_num_buckets_ = 0;
         compact_num_entries_ = 0;
+        compact_num_alt_ = 0;
     }
 
     bool init_compact(const uint8_t* blob, uint32_t byte_size) {
@@ -716,8 +721,13 @@ public:
         compact_loc_ = nullptr;
         compact_entries_ = nullptr;
         compact_entries32_ = nullptr;
+        compact_main8_ = nullptr;
+        compact_alt_bits_ = nullptr;
+        compact_alt_super_ = nullptr;
+        compact_alt4_ = nullptr;
         compact_num_buckets_ = 0;
         compact_num_entries_ = 0;
+        compact_num_alt_ = 0;
         if (!blob || byte_size < sizeof(CompactBucketHeader)) return false;
         const auto* h = reinterpret_cast<const CompactBucketHeader*>(blob);
         if (h->num_buckets != 65536u) return false;
@@ -741,8 +751,13 @@ public:
         compact_loc_ = nullptr;
         compact_entries_ = nullptr;
         compact_entries32_ = nullptr;
+        compact_main8_ = nullptr;
+        compact_alt_bits_ = nullptr;
+        compact_alt_super_ = nullptr;
+        compact_alt4_ = nullptr;
         compact_num_buckets_ = 0;
         compact_num_entries_ = 0;
+        compact_num_alt_ = 0;
         if (!blob || byte_size < sizeof(CompactBucketHeader)) return false;
         const auto* h = reinterpret_cast<const CompactBucketHeader*>(blob);
         if (h->num_buckets != 65536u) return false;
@@ -766,8 +781,13 @@ public:
         compact_loc_ = nullptr;
         compact_entries_ = nullptr;
         compact_entries32_ = nullptr;
+        compact_main8_ = nullptr;
+        compact_alt_bits_ = nullptr;
+        compact_alt_super_ = nullptr;
+        compact_alt4_ = nullptr;
         compact_num_buckets_ = 0;
         compact_num_entries_ = 0;
+        compact_num_alt_ = 0;
         if (!blob || byte_size < sizeof(CompactBucketHeader)) return false;
         const auto* h = reinterpret_cast<const CompactBucketHeader*>(blob);
         if (h->num_buckets != 65536u) return false;
@@ -784,11 +804,56 @@ public:
         return true;
     }
 
+    bool init_compact8b(const uint8_t* blob, uint32_t byte_size) {
+        entries_ = nullptr;
+        capacity_ = 0;
+        mask_ = 0;
+        compact_buckets_ = nullptr;
+        compact_super_ = nullptr;
+        compact_loc_ = nullptr;
+        compact_entries_ = nullptr;
+        compact_entries32_ = nullptr;
+        compact_main8_ = nullptr;
+        compact_alt_bits_ = nullptr;
+        compact_alt_super_ = nullptr;
+        compact_alt4_ = nullptr;
+        compact_num_buckets_ = 0;
+        compact_num_entries_ = 0;
+        compact_num_alt_ = 0;
+        if (!blob || byte_size < sizeof(CompactCoreBg8Header)) return false;
+        const auto* h = reinterpret_cast<const CompactCoreBg8Header*>(blob);
+        if (h->num_buckets != 65536u || h->num_alt > h->num_entries) return false;
+        const uint64_t off = sizeof(CompactCoreBg8Header);
+        const uint64_t s_bytes = (static_cast<uint64_t>(h->num_buckets >> 6) + 1u) * sizeof(uint32_t);
+        const uint64_t l_bytes = (static_cast<uint64_t>(h->num_buckets) + 1u + 3u) & ~3ull;
+        const uint64_t abw = (static_cast<uint64_t>(h->num_entries) + 63ull) >> 6;
+        const uint64_t asb = (static_cast<uint64_t>(h->num_entries) + 255ull) >> 8;
+        const uint64_t ab_bytes = abw * 8ull;
+        const uint64_t as_bytes = (asb * 4ull + 7ull) & ~7ull;
+        const uint64_t m_bytes = static_cast<uint64_t>(h->num_entries) * sizeof(CompactCoreBgMain8);
+        const uint64_t a_bytes = static_cast<uint64_t>(h->num_alt) * sizeof(CompactCoreBgAlt4);
+        const uint64_t off_ab = (off + s_bytes + l_bytes + 7ull) & ~7ull;
+        const uint64_t off_as = off_ab + ab_bytes;
+        const uint64_t off_m = off_as + as_bytes;
+        const uint64_t off_a = off_m + m_bytes;
+        if (off_a + a_bytes > static_cast<uint64_t>(byte_size)) return false;
+        compact_super_ = reinterpret_cast<const uint32_t*>(blob + static_cast<size_t>(off));
+        compact_loc_ = blob + static_cast<size_t>(off + s_bytes);
+        compact_alt_bits_ = reinterpret_cast<const uint64_t*>(blob + static_cast<size_t>(off_ab));
+        compact_alt_super_ = reinterpret_cast<const uint32_t*>(blob + static_cast<size_t>(off_as));
+        compact_main8_ = reinterpret_cast<const CompactCoreBgMain8*>(blob + static_cast<size_t>(off_m));
+        compact_alt4_ = reinterpret_cast<const CompactCoreBgAlt4*>(blob + static_cast<size_t>(off_a));
+        compact_num_buckets_ = h->num_buckets;
+        compact_num_entries_ = h->num_entries;
+        compact_num_alt_ = h->num_alt;
+        return true;
+    }
+
     bool empty() const {
         return (entries_ == nullptr || mask_ == 0) &&
-               ((compact_entries_ == nullptr && compact_entries32_ == nullptr) || compact_num_entries_ == 0);
+               ((compact_entries_ == nullptr && compact_entries32_ == nullptr && compact_main8_ == nullptr) || compact_num_entries_ == 0);
     }
-    inline bool is_compact() const { return compact_entries_ != nullptr || compact_entries32_ != nullptr; }
+    inline bool is_compact() const { return compact_entries_ != nullptr || compact_entries32_ != nullptr || compact_main8_ != nullptr; }
 
     inline void get_bucket_range(uint32_t b, uint32_t& lo, uint32_t& hi) const {
         if (compact_loc_) {
@@ -815,7 +880,17 @@ public:
 
     inline void prefetch_entry_range(uint64_t key) const {
 #if defined(__GNUC__) || defined(__clang__)
-        if (compact_entries32_) {
+        if (compact_main8_) {
+            const uint32_t b = static_cast<uint32_t>(key >> 48);
+            uint32_t lo = 0, hi = 0;
+            get_bucket_range(b, lo, hi);
+            if (lo < hi) {
+                __builtin_prefetch(compact_main8_ + lo, 0, 1);
+                if (hi - lo > 8u) {
+                    __builtin_prefetch(compact_main8_ + lo + ((hi - lo) >> 1), 0, 1);
+                }
+            }
+        } else if (compact_entries32_) {
             const uint32_t b = static_cast<uint32_t>(key >> 48);
             uint32_t lo = 0, hi = 0;
             get_bucket_range(b, lo, hi);
@@ -841,11 +916,58 @@ public:
 #endif
     }
 
+    inline void fill_result_8b(uint32_t idx, CoreBgLookupResult& out) const {
+        const CompactCoreBgMain8& m = compact_main8_[idx];
+        out.best_core_h = m.best_core_h;
+        if ((m.best_bonus & 0x8000u) == 0u) {
+            out.best_bonus = static_cast<int16_t>(m.best_bonus);
+            out.alt_core_h = 0;
+            out.alt_bonus = 0;
+            return;
+        }
+        out.best_bonus = static_cast<int16_t>(m.best_bonus & 0x7FFFu);
+        const uint64_t word = compact_alt_bits_[idx >> 6];
+        const uint32_t rank = rank256_popcnt(compact_alt_bits_, compact_alt_super_, idx, word);
+        if (rank < compact_num_alt_) {
+            const CompactCoreBgAlt4& a = compact_alt4_[rank];
+            out.alt_core_h = a.alt_core_h;
+            out.alt_bonus = a.alt_bonus;
+        } else {
+            out.alt_core_h = 0;
+            out.alt_bonus = 0;
+        }
+    }
+
     inline bool find_val_compact_key(uint64_t key, CoreBgLookupResult& out) const {
         const uint32_t b = static_cast<uint32_t>(key >> 48);
         uint32_t lo = 0, hi = 0;
         get_bucket_range(b, lo, hi);
         if (lo >= hi) return false;
+        if (compact_main8_) {
+            const uint32_t k32 = static_cast<uint32_t>(key & 0xFFFFFFFFu);
+            if (hi - lo <= 8u) {
+                for (uint32_t i = lo; i < hi; ++i) {
+                    const uint32_t ek = compact_main8_[i].key32;
+                    if (ek == k32) {
+                        fill_result_8b(i, out);
+                        return true;
+                    }
+                    if (ek > k32) return false;
+                }
+                return false;
+            }
+            while (lo < hi) {
+                uint32_t mid = lo + ((hi - lo) >> 1);
+                const uint32_t ek = compact_main8_[mid].key32;
+                if (ek < k32) lo = mid + 1u;
+                else if (ek > k32) hi = mid;
+                else {
+                    fill_result_8b(mid, out);
+                    return true;
+                }
+            }
+            return false;
+        }
         if (compact_entries32_) {
             const uint32_t k32 = static_cast<uint32_t>(key & 0xFFFFFFFFu);
             if (hi - lo <= 8u) {
@@ -921,7 +1043,7 @@ public:
     }
 
     inline bool find_val(uint8_t dir, const uint32_t* wids, uint8_t cnt, CoreBgLookupResult& out) const {
-        if (compact_entries_ || compact_entries32_) {
+        if (compact_entries_ || compact_entries32_ || compact_main8_) {
             const uint64_t key = NgramTableV6::fnv1a_key_tagged(wids, cnt, static_cast<uint8_t>(0x80u | dir));
             return find_val_compact_key(key, out);
         }
@@ -943,8 +1065,13 @@ private:
     const uint8_t* compact_loc_ = nullptr;
     const CompactCoreBgEntry* compact_entries_ = nullptr;
     const CompactCoreBgEntry32* compact_entries32_ = nullptr;
+    const CompactCoreBgMain8* compact_main8_ = nullptr;
+    const uint64_t* compact_alt_bits_ = nullptr;
+    const uint32_t* compact_alt_super_ = nullptr;
+    const CompactCoreBgAlt4* compact_alt4_ = nullptr;
     uint32_t compact_num_buckets_ = 0;
     uint32_t compact_num_entries_ = 0;
+    uint32_t compact_num_alt_ = 0;
 };
 
 struct ValencyInfo {

@@ -71,30 +71,27 @@ def strip_harakat(s: str) -> str:
 
 def test_model_container_integrity():
     data = MODEL_PATH.read_bytes()
-    assert len(data) == 5_373_121
+    assert len(data) == 5_374_727
     magic, method, flags, raw_size, crc = struct.unpack_from("<IHHII", data, 0)
     assert magic == 0x48535A54  # "TSZH"
-    assert method == 3
-    assert flags == 4
-    assert raw_size == 12_865_156
-    assert crc == 0xC11B2CCF
+    assert method == 4
+    assert flags == 9
+    assert raw_size == 12_503_684
+    assert crc == 0x3658CD07
     pos = 16
     chunks = []
     for _ in range(flags):
         csz, usz = struct.unpack_from("<II", data, pos)
         pos += 8
         chunks.append((csz, usz))
-    parts = []
     for csz, usz in chunks:
         dec = zlib.decompress(data[pos : pos + csz], -15)
         assert len(dec) == usz
-        parts.append(dec)
+        pf_magic, pf_raw_size, _ = struct.unpack_from("<III", dec, 0)
+        assert pf_magic == 0x32465054  # "TPF2"
+        assert pf_raw_size == raw_size
         pos += csz
     assert pos == len(data)
-    pf = b"".join(parts)
-    pf_magic, pf_raw_size, _ = struct.unpack_from("<III", pf, 0)
-    assert pf_magic == 0x32465054  # "TPF2"
-    assert pf_raw_size == raw_size
     with BarqEngine(str(MODEL_PATH)) as eng:
         assert eng.vocab_size == 372_732
 

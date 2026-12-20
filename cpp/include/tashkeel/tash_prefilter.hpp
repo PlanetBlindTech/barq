@@ -72,6 +72,8 @@ enum TashPrefilterChunkKind : uint8_t {
     TPF_CORE_BG_32B     = 12,
     TPF_SPARSE_W2R      = 13,
     TPF_CANDS_V5_REP_LP = 14,
+    TPF_CANDS_V5_REP_LP_SLICE = 15,
+    TPF_CORE_BG_8B      = 16,
 };
 
 // Reconstructs the exact uncompressed .tash binary image from a TPF2 pre-filtered stream.
@@ -826,12 +828,205 @@ inline bool unfilter_tash_image(const uint8_t* src, size_t src_len, uint8_t* dst
                 if (i != count || ui != uniq_count) return false;
                 break;
             }
+            case TPF_CANDS_V5_REP_LP_SLICE: {
+                uint32_t count = 0, uniq_count = 0, wm_off = 0, wm_cnt = 0, w_begin = 0, w_end = 0;
+                if (!detail::pf_read_u32(src, src_len, pos, count) ||
+                    !detail::pf_read_u32(src, src_len, pos, uniq_count) ||
+                    !detail::pf_read_u32(src, src_len, pos, wm_off) ||
+                    !detail::pf_read_u32(src, src_len, pos, wm_cnt) ||
+                    !detail::pf_read_u32(src, src_len, pos, w_begin) ||
+                    !detail::pf_read_u32(src, src_len, pos, w_end)) {
+                    return false;
+                }
+                if (w_begin > w_end || w_end > wm_cnt ||
+                    static_cast<uint64_t>(count) * 5u != out_len || uniq_count > count) {
+                    return false;
+                }
+                const uint64_t wm_base_bytes = (((static_cast<uint64_t>(wm_cnt) + 31u) >> 5) * 4u + 7u) & ~7ull;
+                const uint64_t wm_ent_off = static_cast<uint64_t>(wm_off) + wm_base_bytes;
+                const uint64_t wm_end = wm_ent_off + static_cast<uint64_t>(wm_cnt) * 3u;
+                if (wm_end > dst_len || !(wm_end <= out_off || static_cast<uint64_t>(wm_off) >= static_cast<uint64_t>(out_off) + out_len)) {
+                    return false;
+                }
+                const size_t rep_bytes = (static_cast<size_t>(count) + 7u) >> 3;
+                const uint8_t* rep_bits = nullptr;
+                const uint8_t* u_b0 = nullptr;
+                const uint8_t* u_b1 = nullptr;
+                const uint8_t* u_co2 = nullptr;
+                const uint8_t* ef = nullptr;
+                const uint8_t* dlp0 = nullptr;
+                const uint8_t* dlp1 = nullptr;
+                if (!detail::pf_take_span(src, src_len, pos, rep_bytes, rep_bits) ||
+                    !detail::pf_take_span(src, src_len, pos, uniq_count, u_b0) ||
+                    !detail::pf_take_span(src, src_len, pos, uniq_count, u_b1) ||
+                    !detail::pf_take_span(src, src_len, pos, uniq_count, u_co2) ||
+                    !detail::pf_take_span(src, src_len, pos, count, ef) ||
+                    !detail::pf_take_span(src, src_len, pos, count, dlp0) ||
+                    !detail::pf_take_span(src, src_len, pos, count, dlp1)) {
+                    return false;
+                }
+                const uint8_t* wm_ent = dst + static_cast<size_t>(wm_ent_off);
+                uint8_t pb0 = 0, pb1 = 0, pco2 = 0;
+                uint32_t ui = 0;
+                uint32_t i = 0;
+                for (uint32_t w = w_begin; w < w_end; ++w) {
+                    const uint32_t cc = static_cast<uint32_t>((wm_ent[static_cast<size_t>(w) * 3u + 1u] >> 5) + 1u);
+                    uint32_t prev_lp = 0;
+                    for (uint32_t j = 0; j < cc; ++j) {
+                        if (i >= count) return false;
+                        const bool is_rep = ((rep_bits[i >> 3] >> (i & 7u)) & 1u) != 0;
+                        if (is_rep) {
+                            if (i == 0) return false;
+                        } else {
+                            if (ui >= uniq_count) return false;
+                            pb0 = u_b0[ui];
+                            pb1 = u_b1[ui];
+                            pco2 = u_co2[ui];
+                            ++ui;
+                        }
+                        const uint32_t dlp = static_cast<uint32_t>(dlp0[i]) | (static_cast<uint32_t>(dlp1[i] & 0x0Fu) << 8);
+                        const uint32_t lp = (j == 0u) ? dlp : ((prev_lp + dlp) & 0xFFFu);
+                        prev_lp = lp;
+                        const uint8_t lp_lo = static_cast<uint8_t>(lp & 0xFFu);
+                        const uint8_t lp_hi = static_cast<uint8_t>((lp >> 8) & 0x0Fu);
+                        uint8_t* row = out + static_cast<size_t>(i) * 5u;
+                        row[0] = pb0;
+                        row[1] = pb1;
+                        row[2] = static_cast<uint8_t>((pco2 & 0x0Fu) | ((ef[i] & 0x0Fu) << 4));
+                        row[3] = static_cast<uint8_t>((ef[i] >> 4) | ((lp_lo & 0x0Fu) << 4));
+                        row[4] = static_cast<uint8_t>((lp_lo >> 4) | (lp_hi << 4));
+                        ++i;
+                    }
+                }
+                if (i != count || ui != uniq_count) return false;
+                break;
+            }
+            case TPF_CORE_BG_8B: {
+                uint32_t nb = 0, ne = 0, n_alt = 0;
+                if (!detail::pf_read_u32(src, src_len, pos, nb) ||
+                    !detail::pf_read_u32(src, src_len, pos, ne) ||
+                    !detail::pf_read_u32(src, src_len, pos, n_alt)) {
+                    return false;
+                }
+                if (nb == 0 || (nb & 63u) != 0u || n_alt > ne) return false;
+                const uint64_t hdr_b = sizeof(CompactCoreBg8Header);
+                const uint64_t s_bytes = (static_cast<uint64_t>(nb >> 6) + 1u) * 4u;
+                const uint64_t l_bytes = (static_cast<uint64_t>(nb) + 1u + 3u) & ~3ull;
+                const uint64_t abw = (static_cast<uint64_t>(ne) + 63ull) >> 6;
+                const uint64_t asb = (static_cast<uint64_t>(ne) + 255ull) >> 8;
+                const uint64_t ab_bytes = abw * 8ull;
+                const uint64_t as_bytes = (asb * 4ull + 7ull) & ~7ull;
+                const uint64_t off_ab = (hdr_b + s_bytes + l_bytes + 7ull) & ~7ull;
+                const uint64_t off_as = off_ab + ab_bytes;
+                const uint64_t off_m = off_as + as_bytes;
+                const uint64_t off_a = off_m + static_cast<uint64_t>(ne) * sizeof(CompactCoreBgMain8);
+                const uint64_t expected_len = off_a + static_cast<uint64_t>(n_alt) * sizeof(CompactCoreBgAlt4);
+                if (expected_len != out_len) return false;
+                const uint8_t* b_cnts = nullptr;
+                const uint8_t* dk[4]{};
+                const uint8_t* bch0 = nullptr;
+                const uint8_t* bch1 = nullptr;
+                const uint8_t* bb0 = nullptr;
+                const uint8_t* bb1 = nullptr;
+                const uint8_t* has_alt_bits = nullptr;
+                const uint8_t* ach0 = nullptr;
+                const uint8_t* ach1 = nullptr;
+                const uint8_t* ab0 = nullptr;
+                const uint8_t* ab1 = nullptr;
+                if (!detail::pf_take_span(src, src_len, pos, nb, b_cnts) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, dk[0]) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, dk[1]) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, dk[2]) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, dk[3]) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, bch0) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, bch1) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, bb0) ||
+                    !detail::pf_take_span(src, src_len, pos, ne, bb1) ||
+                    !detail::pf_take_span(src, src_len, pos, static_cast<size_t>(ab_bytes), has_alt_bits) ||
+                    !detail::pf_take_span(src, src_len, pos, n_alt, ach0) ||
+                    !detail::pf_take_span(src, src_len, pos, n_alt, ach1) ||
+                    !detail::pf_take_span(src, src_len, pos, n_alt, ab0) ||
+                    !detail::pf_take_span(src, src_len, pos, n_alt, ab1)) {
+                    return false;
+                }
+                CompactCoreBg8Header h{};
+                h.num_buckets = nb;
+                h.num_entries = ne;
+                h.num_alt = n_alt;
+                h.reserved = 0;
+                std::memcpy(out, &h, sizeof(h));
+                bucket_off.resize(static_cast<size_t>(nb) + 1u);
+                uint32_t acc = 0;
+                for (uint32_t bi = 0; bi < nb; ++bi) {
+                    bucket_off[bi] = acc;
+                    acc += b_cnts[bi];
+                }
+                bucket_off[nb] = acc;
+                if (acc != ne) return false;
+                uint8_t* super_out = out + hdr_b;
+                uint8_t* loc_out = super_out + static_cast<size_t>(s_bytes);
+                std::memset(loc_out, 0, static_cast<size_t>(off_ab - (hdr_b + s_bytes)));
+                uint32_t cur_sup = 0;
+                for (uint32_t bi = 0; bi <= nb; ++bi) {
+                    if ((bi & 63u) == 0u) {
+                        cur_sup = bucket_off[bi];
+                        std::memcpy(super_out + static_cast<size_t>(bi >> 6) * 4u, &cur_sup, 4);
+                    }
+                    const uint32_t dloc = bucket_off[bi] - cur_sup;
+                    if (dloc > 255u) return false;
+                    loc_out[bi] = static_cast<uint8_t>(dloc);
+                }
+                if (ab_bytes > 0) std::memcpy(out + static_cast<size_t>(off_ab), has_alt_bits, static_cast<size_t>(ab_bytes));
+                if (!detail::pf_build_popcnt_superblocks(has_alt_bits, static_cast<uint32_t>(abw),
+                                                         static_cast<uint32_t>(asb), out + static_cast<size_t>(off_as),
+                                                         static_cast<size_t>(as_bytes))) {
+                    return false;
+                }
+                uint8_t* m_out = out + static_cast<size_t>(off_m);
+                uint8_t* a_out = out + static_cast<size_t>(off_a);
+                uint32_t ai = 0;
+                for (uint32_t bi = 0; bi < nb; ++bi) {
+                    uint32_t prev_k = 0;
+                    const uint32_t s = bucket_off[bi];
+                    const uint32_t e = bucket_off[bi + 1];
+                    for (uint32_t ei = s; ei < e; ++ei) {
+                        const uint32_t dk_v = static_cast<uint32_t>(dk[0][ei]) |
+                                              (static_cast<uint32_t>(dk[1][ei]) << 8) |
+                                              (static_cast<uint32_t>(dk[2][ei]) << 16) |
+                                              (static_cast<uint32_t>(dk[3][ei]) << 24);
+                        prev_k += dk_v;
+                        uint8_t* mrow = m_out + static_cast<size_t>(ei) * 8u;
+                        std::memcpy(mrow, &prev_k, 4);
+                        mrow[4] = bch0[ei];
+                        mrow[5] = bch1[ei];
+                        mrow[6] = bb0[ei];
+                        if (((has_alt_bits[ei >> 3] >> (ei & 7u)) & 1u) != 0) {
+                            if (ai >= n_alt) return false;
+                            mrow[7] = static_cast<uint8_t>(bb1[ei] | 0x80u);
+                            uint8_t* arow = a_out + static_cast<size_t>(ai) * 4u;
+                            arow[0] = ach0[ai];
+                            arow[1] = ach1[ai];
+                            arow[2] = ab0[ai];
+                            arow[3] = ab1[ai];
+                            ++ai;
+                        } else {
+                            mrow[7] = bb1[ei];
+                        }
+                    }
+                }
+                if (ai != n_alt) return false;
+                break;
+            }
             default:
                 return false;
         }
     }
 
     return pos == src_len;
+}
+
+inline bool unfilter_tash_chunk(const uint8_t* src, size_t src_len, uint8_t* dst, size_t dst_len) {
+    return unfilter_tash_image(src, src_len, dst, dst_len);
 }
 
 } // namespace tashkeel

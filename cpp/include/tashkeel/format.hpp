@@ -10,6 +10,7 @@ constexpr uint32_t TASH_COMP_MAGIC = 0x48535A54; // "TSZH" lossless compressed c
 constexpr uint16_t TASH_COMP_DEFLATE = 1;
 constexpr uint16_t TASH_COMP_DEFLATE_PF = 2; // raw DEFLATE + TPF2 lossless structural pre-filter
 constexpr uint16_t TASH_COMP_DEFLATE_PF_MT = 3; // multi-chunk parallel raw DEFLATE + TPF2
+constexpr uint16_t TASH_COMP_DEFLATE_PF_PAR = 4; // low-peak-RAM parallel chunk inflate+unfilter into final buffer
 constexpr uint32_t TASH_PF_MAGIC = 0x32465054u; // "TPF2"
 constexpr uint16_t TASH_VERSION_2 = 2;
 constexpr uint16_t TASH_VERSION_3 = 3;
@@ -29,6 +30,7 @@ constexpr uint32_t V7F_COMPACT_VALENCY = 1u << 4;
 constexpr uint32_t V7F_COMPACT_CORE_BG_32 = 1u << 5;
 constexpr uint32_t V7F_VALENCY_DICT = 1u << 6;
 constexpr uint32_t V7F_COMPACT_CORE_BG_32B = 1u << 7;
+constexpr uint32_t V7F_COMPACT_CORE_BG_8B = 1u << 8;
 
 constexpr uint32_t V8F_CORE2_V5_4B = 1u << 0;
 constexpr uint32_t V8F_OOV_V8_38F = 1u << 1;
@@ -204,6 +206,24 @@ struct CompactCoreBgEntry32 {
     uint16_t alt_core_h;
     int16_t best_bonus;
     int16_t alt_bonus;
+};
+
+struct CompactCoreBg8Header {
+    uint32_t num_buckets;       // power of 2 (65536 = top 16 bits of key_hash)
+    uint32_t num_entries;
+    uint32_t num_alt;
+    uint32_t reserved;
+};
+
+struct CompactCoreBgMain8 {
+    uint32_t key32;
+    uint16_t best_core_h;
+    uint16_t best_bonus;        // exact lossless non-negative bonus [0..65535]
+};
+
+struct CompactCoreBgAlt4 {
+    uint16_t alt_core_h;
+    int16_t alt_bonus;          // exact lossless signed alt bonus
 };
 
 struct CompactValencyHeader {

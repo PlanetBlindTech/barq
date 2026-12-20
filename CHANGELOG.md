@@ -2,7 +2,30 @@
 
 All notable improvements and fixes to **BARQ** are documented in this file.
 
-## [2026-12-20]
+## [2026-12-20] — Streaming Loader, Compact Cache & Classical Orthography
+
+### Added
+- **Parallel Streaming Model Container (`TASH_COMP_DEFLATE_PF_PAR = 4`):** Extended `cpp/include/tashkeel/tash_prefilter.hpp` and `cpp/include/tashkeel/format.hpp` with a 9-chunk section-aligned parallel streaming container (`TPF_CANDS_V5_REP_LP_SLICE` and `TPF_CORE_BG_8B`, `CRC-32 0x3658CD07`, `12,503,684` raw bytes). Chunk `0` (header and `word_meta`) decodes first, while worker threads inflate and unfilter remaining chunks directly into the final buffer before releasing the file mapping prior to concurrent IEEE CRC-32 verification; full backward compatibility is preserved for previous `.tash` containers.
+- **Lossless Split-Alt Core Bigrams (`CoreBg8B`):** Added `V7F_COMPACT_CORE_BG_8B` (`8 B` aligned main entries carrying an inline bit-15 `has_alt` flag plus `4 B` sparse alternate entries indexed via `rank256_popcnt`), reducing raw image size by **`361 KB`** (`1,636,716` -> `1,275,236` bytes across `130,589` entries and `35,623` alternates) while keeping lookups bit-exact and skipping the alternate bitmap fetch on `72.7%` of hits.
+
+### Improved
+- **Memory Footprint & Load Latency:** Replaced upfront per-thread candidate pool allocation with a compact `4,096 × 2` lazy-grown bulk-copied candidate cache (`std::memcpy`), cutting standalone `barq.exe` steady working-set RAM by **`-35.2%`** (`28.07 MB` -> **`18.20 MB`**; private RAM **`-40.4%`**, `24.58 MB` -> **`14.66 MB`**), peak load RAM by **`-18.9%`** (`33.85 MB` -> **`27.46 MB`**), and warm load time by **`-18.9%`** (`30.96 ms` -> **`25.10 ms`** median).
+- **CPU Throughput:** Improved multi-threaded throughput via compact L2/L3-friendly candidate caching, inline `CoreBg8B` alt-flag short-circuiting, and fast-path emission style checks — reaching **`257,894` words/s** (`4T` CLI, **`+2.99%`**) and **`329,326` words/s** (`8T` CLI, **`+2.74%`**, `85K–88K` words/s `1T`).
+- **Accuracy & Orthography Consistency:**
+  - **Fadel (Parquet, `43,652` words):** DER `4.683%` -> **`2.963%`**, WER `14.231%` -> **`7.791%`**, WER (No-End) `11.688%` -> **`4.893%`**, I'rab error `4.185%` -> **`4.183%`**.
+  - **AliOsm Test (`107,276` words):** DER `4.016%` -> **`2.435%`**, WER `13.094%` -> **`7.286%`**, WER (No-End) `10.300%` -> **`4.119%`**, I'rab error `4.025%` -> **`4.024%`**.
+  - **WikiNews 2014 (`16,206` words):** DER `3.175%` -> **`3.141%`**, WER `11.749%` -> **`11.669%`** (Multi-ref DER `3.084%` -> **`3.049%`**, WER `11.465%` -> **`11.385%`**).
+  - **WikiNews 2024 (Conv-Neutral, `9,082` words):** DER `2.091%` -> **`2.064%`**, WER `8.346%` -> **`8.236%`**.
+  - **I'rab Gold Test (`18,912` words, MSA + Tech):** DER `2.695%` -> **`2.630%`**, WER `10.866%` -> **`10.549%`** (MSA WER `11.110%` -> **`10.756%`**, Tech WER `10.629%` -> **`10.347%`**).
+  - **Grammar Stress Suite (`757` words):** DER `2.036%` -> **`1.829%`**, WER `7.001%` -> **`6.341%`**.
+  - **Tigre Val-5k / Test-5k (`BARQ_STYLE_LUNAR_SUKUN_STRIP`):** Val WER `11.766%` -> **`11.452%`** (I'rab `5.051%`), Test WER `11.969%` (I'rab `5.060%` -> **`5.058%`**).
+- **Cross-Platform Builds:** Rebuilt Windows x64 (`/O2 /Ob3 /Oi /Ot /GL /arch:AVX2 /LTCG /MT`, zero external DLL dependencies), Linux x86-64 (`-march=x86-64-v3 -O3 -flto` 2-stage PGO), and Android NDK r27c (`arm64-v8a`, `armeabi-v7a`, `x86_64`, 16 KB page-aligned, `c++_static`, `14` JNI symbols) with **0 C++ compiler warnings** and bit-exact Windows/Linux `SHA-256` output parity (`999cbf052583451562de5b58b10f7d369a86dd314796523f0080247dd46b0102`).
+
+### Fixed
+- Unified default lunar-lam sukun (`الْ`) consistency across classical and modern registers at emission while preserving `BARQ_STYLE_LUNAR_SUKUN_STRIP` opt-out.
+- Added high-precision `مِنْ` -> `مَنْ` disambiguation after `أَوَّل / وَأَوَّل / فَأَوَّل` and before `لَا / لَيْسَ / لَيْسَتْ / قَدْ / لَنْ` without altering broader verb heuristics.
+
+## [2026-12-02]
 
 ### Added
 - **Parallel Multi-Chunk Model Container (`TASH_COMP_DEFLATE_PF_MT = 3`):** Extended `cpp/include/tashkeel/tash_prefilter.hpp` with 4-chunk Zopfli-compressed payloads decoded in parallel across CPU cores, alongside lossless compact representations (`WordMeta3B`, dictionary-coded valency, 2-level bucketed 32-bit core bigrams, sparse neural word-to-row bitmap, and candidate repeat/delta-logprob coding) with concurrent IEEE CRC-32 (`0xC11B2CCF`) verification and full backward compatibility with previous `.tash` containers.
