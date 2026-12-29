@@ -2,6 +2,14 @@
 
 All notable improvements and fixes to **BARQ** are documented in this file.
 
+## [2026-12-30] — Runtime AVX2/SSE2 Dispatch for Older x86-64 CPUs
+
+### Fixed
+- **Older x86-64 CPU Compatibility:** Split the neural inference kernels into a separate AVX2 translation unit (`cpp/src/neural_irab_avx2.cpp` + `cpp/include/tashkeel/neural_irab_ops.hpp`) and added baseline `cpu_has_x86_64_v3()` runtime dispatch (`cpp/include/tashkeel/cpu_check.hpp`) guarded by `BARQ_RUNTIME_AVX2=1`. The single shipped 64-bit Windows and Linux binary now runs at full AVX2/FMA/VNNI speed on 2013+ CPUs and automatically falls back to standard SSE2 on older x86-64 processors (Core 2, Sandy Bridge, Ivy Bridge, Pentium, Celeron) instead of refusing to load.
+
+### Improved
+- **Smaller 64-bit Binaries:** Shrunk `windows/barq.dll` (`1,296,896` -> `1,230,336` B), `windows/barq.exe` (`1,588,224` -> `1,520,640` B), `linux/libbarq.so` (`1,277,312` -> `1,218,272` B), and `linux/barq` (`1,504,208` -> `1,443,632` B) while keeping `100%` word-exact parity between AVX2 and SSE2 (`0` diffs across `20,143` words / `1,500` lines).
+
 ## [2026-12-29] — Neural Reading Head, Columnar Container, Packed SIMD Kernels, ARMv7 NEON & 2.73 MB Model
 
 ### Added

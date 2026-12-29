@@ -12,7 +12,7 @@
 namespace tashkeel {
 
 inline uint32_t portable_popcnt64(uint64_t x) {
-#if defined(_MSC_VER) && defined(_M_X64)
+#if defined(_MSC_VER) && defined(_M_X64) && defined(__AVX2__)
     return static_cast<uint32_t>(__popcnt64(x));
 #elif (defined(__GNUC__) || defined(__clang__)) && (defined(__POPCNT__) || defined(__aarch64__) || defined(__arm__))
     return static_cast<uint32_t>(__builtin_popcountll(x));
@@ -24,7 +24,7 @@ inline uint32_t portable_popcnt64(uint64_t x) {
 }
 
 inline uint32_t portable_popcnt32(uint32_t x) {
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#if defined(_MSC_VER) && ((defined(_M_X64) && defined(__AVX2__)) || defined(_M_IX86))
     return static_cast<uint32_t>(__popcnt(x));
 #elif (defined(__GNUC__) || defined(__clang__)) && (defined(__POPCNT__) || defined(__aarch64__) || defined(__arm__))
     return static_cast<uint32_t>(__builtin_popcount(x));

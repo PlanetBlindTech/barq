@@ -21,7 +21,8 @@ if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")
     add_compile_options(/O2 /Ob3 /Oi /Ot /GL /W3 /utf-8)
     if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-        add_compile_options(/arch:AVX2)
+        add_compile_definitions(BARQ_RUNTIME_AVX2=1)
+        set_source_files_properties(cpp/src/neural_irab_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
     endif()
     add_link_options(/LTCG)
 else()
@@ -34,7 +35,9 @@ else()
     else()
         add_compile_options(-O3 -Wall -Wextra -fno-rtti -ffunction-sections -fdata-sections -fvisibility=hidden -fvisibility-inlines-hidden)
         if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-            add_compile_options(-march=x86-64-v3 -flto)
+            add_compile_definitions(BARQ_RUNTIME_AVX2=1)
+            set_source_files_properties(cpp/src/neural_irab_avx2.cpp PROPERTIES COMPILE_OPTIONS "-march=x86-64-v3")
+            add_compile_options(-flto)
             add_link_options(-flto -Wl,--gc-sections -Wl,--exclude-libs,ALL)
             if(BARQ_PGO_MODE STREQUAL "GENERATE")
                 add_compile_options("-fprofile-generate=${BARQ_PGO_DIR}")
@@ -53,6 +56,7 @@ endif()
 
 set(BARQ_SOURCES
     cpp/src/diacritizer.cpp
+    cpp/src/neural_irab_avx2.cpp
     cpp/src/c_api.cpp
 )
 
@@ -81,6 +85,7 @@ endif()
 if(BARQ_BUILD_CLI AND NOT ANDROID)
     add_executable(barq_cli
         cpp/src/diacritizer.cpp
+        cpp/src/neural_irab_avx2.cpp
         cpp/src/cli.cpp
     )
     target_include_directories(barq_cli PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/cpp/include)

@@ -1,10 +1,12 @@
 #pragma once
 
 // The x86-64 builds use AVX2, BMI, FMA and their companions (x86-64-v3, Intel Haswell 2013 / AMD Excavator 2015 and
-// newer). Older processors get a message instead of an illegal instruction. The entry points call this before anything
-// else, so neither it nor they may contain such instructions themselves.
+// newer). Builds with BARQ_RUNTIME_AVX2 dispatch to AVX2/VNNI at runtime and fall back cleanly to SSE2 on older CPUs.
+// Pure AVX2 builds check support at entry and return a clear message instead of an illegal instruction.
 
-#if defined(__AVX2__) && (defined(__x86_64__) || defined(_M_X64))
+#include <cstdlib>
+
+#if defined(__AVX2__) && (defined(__x86_64__) || defined(_M_X64)) && !defined(BARQ_RUNTIME_AVX2)
 #define BARQ_NEEDS_CPU_CHECK 1
 #endif
 
@@ -14,7 +16,7 @@
 #define BARQ_KEEP_OUT_OF_LINE __attribute__((noinline))
 #endif
 
-#if defined(BARQ_NEEDS_CPU_CHECK)
+#if defined(__x86_64__) || defined(_M_X64)
 #if defined(__GNUC__) || defined(__clang__)
 #define BARQ_BASELINE __attribute__((noinline, target("no-avx,no-avx2,no-bmi,no-bmi2,no-lzcnt,no-movbe,no-fma,no-f16c")))
 #else
@@ -39,7 +41,7 @@
 #ifndef BARQ_DOT
 #define BARQ_DOT 0
 #endif
-#if defined(__AVX2__) || BARQ_DOT
+#if defined(__AVX2__) || BARQ_DOT || defined(BARQ_RUNTIME_AVX2)
 #define BARQ_PACKED 1
 #else
 #define BARQ_PACKED 0
@@ -51,8 +53,10 @@ inline const char* cpu_message() {
     return "This build of BARQ needs a processor with AVX2 (Intel Haswell 2013, AMD Excavator 2015 or newer)";
 }
 
-#if defined(BARQ_NEEDS_CPU_CHECK)
-BARQ_BASELINE static bool cpu_supported() {
+#if defined(__x86_64__) || defined(_M_X64)
+BARQ_BASELINE static bool probe_x86_64_v3() {
+    const char* env = std::getenv("BARQ_NO_AVX2");
+    if (env && env[0] == '1') return false;
     unsigned r1c, r7b, x1c, xcr;
 #if defined(__GNUC__) || defined(__clang__)
     unsigned a, b, c, d;
@@ -92,6 +96,15 @@ BARQ_BASELINE static bool cpu_supported() {
     if ((x1c & (1u << 5)) == 0u) return false;                                    // LZCNT
     return (xcr & 6u) == 6u;                                                      // the system saves the wide registers
 }
+
+inline bool cpu_has_x86_64_v3() {
+    static const bool has = probe_x86_64_v3();
+    return has;
+}
+#endif
+
+#if defined(BARQ_NEEDS_CPU_CHECK)
+inline bool cpu_supported() { return cpu_has_x86_64_v3(); }
 #else
 inline bool cpu_supported() { return true; }
 #endif

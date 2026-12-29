@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -375,6 +376,8 @@ private:
         return true;
 #else
         static const bool has = []() {
+            const char* env = std::getenv("BARQ_NO_AVX2");
+            if (env && env[0] == '1') return false;
             uint32_t eax = 0, ebx = 0, ecx = 0, edx = 0;
             __asm__ __volatile__("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(0u), "c"(0u));
             if (eax < 7u) return false;
